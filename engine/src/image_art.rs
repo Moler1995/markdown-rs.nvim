@@ -993,7 +993,7 @@ fn draw_card(
 fn card_caption(path: &Path, width: u32, height: u32) -> String {
     let name = path
         .file_name()
-        .map_or_else(|| path.as_os_str(), |name| name)
+        .map_or(path.as_os_str(), |name| name)
         .to_string_lossy();
     format!("{name} · {width}×{height}")
 }
