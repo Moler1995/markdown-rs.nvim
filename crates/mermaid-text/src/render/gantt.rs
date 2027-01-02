@@ -32,6 +32,8 @@
 
 use unicode_width::UnicodeWidthStr;
 
+use time::{Date, Duration, Month};
+
 use crate::gantt::{GanttDiagram, GanttTask};
 
 // Bar characters — the active cell is a geometric block element, not emoji; the
@@ -90,8 +92,8 @@ pub fn render(diag: &GanttDiagram, max_width: Option<usize>) -> String {
     let mut out = String::new();
 
     // ---- Header line -------------------------------------------------------
-    let lo_str = min_date.format("%Y-%m-%d").to_string();
-    let hi_str = max_date.format("%Y-%m-%d").to_string();
+    let lo_str = format_date_axis(&min_date, "%Y-%m-%d");
+    let hi_str = format_date_axis(&max_date, "%Y-%m-%d");
     if let Some(title) = &diag.title {
         out.push_str(&format!(
             "Gantt: {title} ({lo_str} \u{2192} {hi_str}, {span_days} days)\n"
@@ -177,7 +179,7 @@ fn compute_bar_zone(
 /// Render one task row: name column + bar + annotation.
 fn render_task_row(
     task: &GanttTask,
-    min_date: chrono::NaiveDate,
+    min_date: Date,
     span_days: i64,
     bar_zone: usize,
     name_col: usize,
@@ -205,14 +207,9 @@ fn render_task_row(
 
 /// Build a bar string of `bar_zone` cells where cells within [start, end] are
 /// `FULL_BLOCK` and all others are `EMPTY_CELL`.
-fn build_bar(
-    task: &GanttTask,
-    min_date: chrono::NaiveDate,
-    span_days: i64,
-    bar_zone: usize,
-) -> String {
-    let task_start_offset = (task.start - min_date).num_days();
-    let task_end_offset = (task.end - min_date).num_days();
+fn build_bar(task: &GanttTask, min_date: Date, span_days: i64, bar_zone: usize) -> String {
+    let task_start_offset = (task.start - min_date).whole_days();
+    let task_end_offset = (task.end - min_date).whole_days();
 
     let mut bar = String::with_capacity(bar_zone * 3); // each char is up to 3 UTF-8 bytes
     for cell in 0..bar_zone {
@@ -238,7 +235,7 @@ fn build_bar(
 /// (to avoid label overlap). Labels use the diagram's `axis_format`.
 fn build_axis_line(
     axis_format: &str,
-    min_date: chrono::NaiveDate,
+    min_date: Date,
     span_days: i64,
     bar_zone: usize,
     name_col: usize,
@@ -263,7 +260,7 @@ fn build_axis_line(
     let mut tick_day: i64 = 0;
     while tick_day < span_days {
         let cell = ((tick_day as f64 * bar_zone as f64) / span_days as f64) as usize;
-        let tick_date = min_date + chrono::Duration::days(tick_day);
+        let tick_date = min_date + Duration::days(tick_day);
         let label = format_date_axis(&tick_date, axis_format);
 
         // Write the label characters into `row` starting at `cell`.
@@ -294,18 +291,35 @@ fn nice_interval(n: i64) -> i64 {
 ///
 /// Supported patterns: `%b %d`, `%Y-%m-%d`, `%m/%d`, `%d`, `%m-%d`
 /// (the default). Unrecognised patterns fall back to `%m-%d`.
-fn format_date_axis(date: &chrono::NaiveDate, axis_format: &str) -> String {
+fn format_date_axis(date: &Date, axis_format: &str) -> String {
+    let year = date.year();
+    let month = u8::from(date.month());
+    let day = date.day();
     match axis_format {
-        "%b %d" => {
-            // "%b" is the abbreviated month name (e.g. "Jan"); chrono
-            // formats it correctly via NaiveDate::format.
-            date.format("%b %d").to_string()
-        }
-        "%Y-%m-%d" => date.format("%Y-%m-%d").to_string(),
-        "%m/%d" => date.format("%m/%d").to_string(),
-        "%d" => date.format("%d").to_string(),
+        "%b %d" => format!("{} {day:02}", month_abbrev(date.month())),
+        "%Y-%m-%d" => format!("{year:04}-{month:02}-{day:02}"),
+        "%m/%d" => format!("{month:02}/{day:02}"),
+        "%d" => format!("{day:02}"),
         // Default (and explicit "%m-%d")
-        _ => date.format("%m-%d").to_string(),
+        _ => format!("{month:02}-{day:02}"),
+    }
+}
+
+/// The English abbreviated month name used by the `%b` axis format.
+fn month_abbrev(month: Month) -> &'static str {
+    match month {
+        Month::January => "Jan",
+        Month::February => "Feb",
+        Month::March => "Mar",
+        Month::April => "Apr",
+        Month::May => "May",
+        Month::June => "Jun",
+        Month::July => "Jul",
+        Month::August => "Aug",
+        Month::September => "Sep",
+        Month::October => "Oct",
+        Month::November => "Nov",
+        Month::December => "Dec",
     }
 }
 
@@ -361,8 +375,8 @@ mod tests {
     use super::*;
     use crate::parser::gantt::parse;
 
-    fn date(y: i32, m: u32, d: u32) -> chrono::NaiveDate {
-        chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    fn date(y: i32, m: u8, d: u8) -> Date {
+        Date::from_calendar_date(y, Month::try_from(m).unwrap(), d).unwrap()
     }
 
     // ---- (1) title appears in output ---------------------------------------
