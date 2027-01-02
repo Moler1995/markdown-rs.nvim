@@ -3,7 +3,7 @@
 //! A Gantt diagram represents a project schedule as a horizontal bar chart.
 //! Tasks are grouped into named sections, each with an explicit or derived
 //! start date and a duration. Dates are resolved at parse time so that
-//! consumers receive fully-concrete `NaiveDate` values, not raw spec strings.
+//! consumers receive fully-concrete `Date` values, not raw spec strings.
 //!
 //! Example source:
 //!
@@ -23,7 +23,7 @@
 //! Constructed by [`crate::parser::gantt::parse`] and consumed by
 //! [`crate::render::gantt::render`].
 
-use chrono::NaiveDate;
+use time::Date;
 
 /// A single task in a Gantt diagram with fully-resolved dates.
 ///
@@ -37,16 +37,16 @@ pub struct GanttTask {
     /// Optional identifier, alphanumeric plus `_`. Used by `after <id>` deps.
     pub id: Option<String>,
     /// First calendar day of this task (inclusive).
-    pub start: NaiveDate,
+    pub start: Date,
     /// Last calendar day of this task (inclusive).
-    pub end: NaiveDate,
+    pub end: Date,
 }
 
 impl GanttTask {
     /// Duration of this task in whole days (always >= 1).
     pub fn duration_days(&self) -> i64 {
         // +1 because both start and end are inclusive days.
-        (self.end - self.start).num_days() + 1
+        (self.end - self.start).whole_days() + 1
     }
 }
 
@@ -90,13 +90,13 @@ impl Default for GanttDiagram {
 impl GanttDiagram {
     /// Earliest start date across all tasks, or `None` when the diagram has no
     /// tasks.
-    pub fn min_date(&self) -> Option<NaiveDate> {
+    pub fn min_date(&self) -> Option<Date> {
         self.all_tasks().map(|t| t.start).min()
     }
 
     /// Latest end date across all tasks, or `None` when the diagram has no
     /// tasks.
-    pub fn max_date(&self) -> Option<NaiveDate> {
+    pub fn max_date(&self) -> Option<Date> {
         self.all_tasks().map(|t| t.end).max()
     }
 
@@ -109,7 +109,7 @@ impl GanttDiagram {
     /// the diagram has no tasks.
     pub fn span_days(&self) -> i64 {
         match (self.min_date(), self.max_date()) {
-            (Some(lo), Some(hi)) => (hi - lo).num_days() + 1,
+            (Some(lo), Some(hi)) => (hi - lo).whole_days() + 1,
             _ => 0,
         }
     }
@@ -127,12 +127,13 @@ impl GanttDiagram {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use time::Month;
 
-    fn make_date(y: i32, m: u32, d: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    fn make_date(y: i32, m: u8, d: u8) -> Date {
+        Date::from_calendar_date(y, Month::try_from(m).unwrap(), d).unwrap()
     }
 
-    fn make_task(name: &str, start: NaiveDate, end: NaiveDate) -> GanttTask {
+    fn make_task(name: &str, start: Date, end: Date) -> GanttTask {
         GanttTask {
             name: name.to_string(),
             id: None,

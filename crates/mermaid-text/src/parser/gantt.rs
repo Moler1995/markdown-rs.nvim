@@ -18,7 +18,7 @@
 //! **Two-pass design.** Pass 1 collects `RawTask` entries that carry the
 //! literal spec fields (possibly `StartSpec::After(id)` or
 //! `StartSpec::Implicit`). Pass 2 walks the raw tasks in order and resolves
-//! every start/end to a concrete `NaiveDate`, detecting dependency cycles via
+//! every start/end to a concrete `Date`, detecting dependency cycles via
 //! a HashMap of resolved end dates that grows as tasks are finalised.
 //!
 //! **Duration units.** `d` = days, `w` = weeks (7 days), `h` = hours
@@ -49,7 +49,7 @@
 
 use std::collections::HashMap;
 
-use chrono::NaiveDate;
+use time::{Date, Duration, Month, OffsetDateTime};
 
 use crate::Error;
 use crate::gantt::{GanttDiagram, GanttSection, GanttTask};
@@ -63,7 +63,7 @@ use crate::parser::common::{strip_inline_comment, strip_keyword_prefix as strip_
 #[derive(Debug, Clone)]
 enum StartSpec {
     /// Explicit YYYY-MM-DD date.
-    Date(NaiveDate),
+    Date(Date),
     /// `after <task_id>` — will start the day after `task_id` ends.
     After(String),
     /// No start specified — chain from the previous task's end in this section.
@@ -109,18 +109,18 @@ pub fn parse(src: &str) -> Result<GanttDiagram, Error> {
     // `resolved_ends` maps a task id to its resolved end date so that
     // `after <id>` specs can look up the predecessor's end without a second
     // pass over the whole task list.
-    let mut resolved_ends: HashMap<String, NaiveDate> = HashMap::new();
+    let mut resolved_ends: HashMap<String, Date> = HashMap::new();
 
     for raw_sec in raw_sections {
         let mut resolved_tasks: Vec<GanttTask> = Vec::with_capacity(raw_sec.tasks.len());
         // Previous task's end date within this section — used for implicit
         // start chaining. `None` before the first task is resolved.
-        let mut prev_end: Option<NaiveDate> = None;
+        let mut prev_end: Option<Date> = None;
 
         for raw in &raw_sec.tasks {
             let start = resolve_start(&raw.start_spec, prev_end, &resolved_ends)?;
             // Duration is already in days; end is the last inclusive day.
-            let end = start + chrono::Duration::days(raw.duration - 1);
+            let end = start + Duration::days(raw.duration - 1);
 
             if let Some(id) = &raw.id {
                 if resolved_ends.contains_key(id) {
@@ -244,7 +244,7 @@ fn collect_raw(src: &str) -> Result<(GanttDiagram, Vec<RawSection>), Error> {
 // Pass 2 helper: resolve a single start spec
 // ---------------------------------------------------------------------------
 
-/// Resolve a `StartSpec` to a concrete `NaiveDate`.
+/// Resolve a `StartSpec` to a concrete `Date`.
 ///
 /// `prev_end` is the previous task's end date within the same section.
 /// `resolved_ends` maps already-finalised task ids to their end dates.
@@ -257,9 +257,9 @@ fn collect_raw(src: &str) -> Result<(GanttDiagram, Vec<RawSection>), Error> {
 /// dep on a task with an explicit start.
 fn resolve_start(
     spec: &StartSpec,
-    prev_end: Option<NaiveDate>,
-    resolved_ends: &HashMap<String, NaiveDate>,
-) -> Result<NaiveDate, Error> {
+    prev_end: Option<Date>,
+    resolved_ends: &HashMap<String, Date>,
+) -> Result<Date, Error> {
     match spec {
         StartSpec::Date(d) => Ok(*d),
         StartSpec::After(id) => {
@@ -269,7 +269,7 @@ fn resolve_start(
                 ))
             })?;
             // Start the day AFTER the predecessor ends.
-            Ok(*predecessor_end + chrono::Duration::days(1))
+            Ok(*predecessor_end + Duration::days(1))
         }
         StartSpec::Implicit => {
             // Chain from the previous task's end + 1 day. If this is the
@@ -279,11 +279,19 @@ fn resolve_start(
             // non-deterministic across runs; prefer explicit dates in
             // tests and documentation examples.
             Ok(match prev_end {
-                Some(e) => e + chrono::Duration::days(1),
-                None => chrono::Local::now().date_naive(),
+                Some(e) => e + Duration::days(1),
+                None => today(),
             })
         }
     }
+}
+
+/// Today's calendar date in the local timezone, falling back to UTC when the
+/// local offset cannot be determined.
+fn today() -> Date {
+    OffsetDateTime::now_local()
+        .unwrap_or_else(|_| OffsetDateTime::now_utc())
+        .date()
 }
 
 // ---------------------------------------------------------------------------
@@ -455,12 +463,29 @@ fn looks_like_date(s: &str) -> bool {
 }
 
 /// Parse a `YYYY-MM-DD` string.
-fn parse_date(s: &str, task_name: &str) -> Result<NaiveDate, Error> {
-    NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|_| {
+fn parse_date(s: &str, task_name: &str) -> Result<Date, Error> {
+    let invalid = || {
         Error::ParseError(format!(
             "gantt: task {task_name:?} date {s:?} is not a valid YYYY-MM-DD date"
         ))
-    })
+    };
+    let bytes = s.as_bytes();
+    if bytes.len() != 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !bytes[..4]
+            .iter()
+            .chain(&bytes[5..7])
+            .chain(&bytes[8..10])
+            .all(u8::is_ascii_digit)
+    {
+        return Err(invalid());
+    }
+    let year: i32 = s[0..4].parse().map_err(|_| invalid())?;
+    let month: u8 = s[5..7].parse().map_err(|_| invalid())?;
+    let day: u8 = s[8..10].parse().map_err(|_| invalid())?;
+    let month = Month::try_from(month).map_err(|_| invalid())?;
+    Date::from_calendar_date(year, month, day).map_err(|_| invalid())
 }
 
 /// If `s` starts with `after ` (case-insensitive), return the dependency id.
@@ -514,8 +539,8 @@ fn is_ignored_directive(line: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn date(y: i32, m: u32, d: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    fn date(y: i32, m: u8, d: u8) -> Date {
+        Date::from_calendar_date(y, Month::try_from(m).unwrap(), d).unwrap()
     }
 
     // ---- (1) minimal gantt: title + one task --------------------------------
